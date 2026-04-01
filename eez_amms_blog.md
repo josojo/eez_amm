@@ -18,7 +18,7 @@ An AMM sitting on L1 sees the largest volume of swaps, which translates to more 
 
 ### L2: MEV-capturing capabilities
 
-L2s with trusted or semi-trusted sequencers can enforce *priority ordering*, benefiting MEV-recapture mechanisms significantly. [Priority Is All You Need](https://www.paradigm.xyz/2024/06/priority-is-all-you-need) (Robinson & White, 2024) outlined the idea that, given priority ordering, any application can charge a fee that is a function of the transaction's priority fee -- capturing up to 98% of the MEV that would otherwise leak to the proposer.
+L2s with trusted or semi-trusted sequencers can enforce *priority ordering*, which significantly benefits MEV-recapture mechanisms. [Priority Is All You Need](https://www.paradigm.xyz/2024/06/priority-is-all-you-need) (Robinson & White, 2024) introduced the idea that, given priority ordering, any application can charge a fee as a function of the transaction's priority fee -- capturing up to 98% of the MEV that would otherwise leak to the proposer.
 
 These so-called *MEV taxes* require a sequencer that follows *competitive priority ordering*: sorting transactions by priority fee without censoring, front-running, or last-looking. L2 sequencers can credibly commit to these rules today. L1 block building, dominated by competitive MEV-Boost auctions that maximize proposer revenue, cannot.
 
@@ -37,7 +37,7 @@ This means an AMM deployed on an EEZ-enabled L2 can:
 1. **Receive order flow from L1** -- traders on mainnet interact with the AMM through a proxy contract, just as if the AMM lived on L1 itself.
 2. **Enforce priority ordering on L2** -- the L2 sequencer controls transaction ordering and can implement MEV taxes or other MEV-capture mechanisms.
 
-The AMM gets L1's order flow *and* L2's MEV capture. No trade-off.
+The AMM gets L1's order flow *and* L2's MEV capture for most blocks. No trade-off.
 
 ---
 
@@ -57,15 +57,15 @@ The L2 sequencer produces rapid sub-blocks (every 250ms), each ordered by priori
 
 Because the block time is so short, price movements between consecutive L2 blocks are tiny. Any MEV that arises -- from CEX-DEX arbitrage, for example -- gets captured by the AMM via MEV taxes. The arbitrageur who trades first pays a fee proportional to their priority, and that fee flows to the AMM's liquidity providers.
 
-Over the course of a 12-second Ethereum slot, the L2 produces ~48 sub-blocks. In each one, virtually all the MEV is captured by the AMM. The only MEV that escapes is the sliver created in the brief window between the *last* L2 sub-block and the synchronized L1 block -- at most 250ms.
+Over a 12-second Ethereum slot, the L2 produces ~48 sub-blocks. In each one, virtually all MEV is captured by the AMM. The only MEV that escapes is the sliver created during the brief window between the *last* L2 sub-block and the synchronized L1 block -- a gap of at most 250ms.
 
 ### Phase 2: The Synchronized Block
 
-Shortly before the Ethereum block is finalized, the L2 sequencer issues a *slot-ending sequenced block* -- a signal that a based block can now be built on top of the L2 chain and included in the L1 block. This is the moment where L1 and L2 compose synchronously.
+Shortly before the Ethereum block is finalized, the L2 sequencer issues a *slot-ending sequenced block* -- signaling that a based block can now be built on top of the L2 chain and included in the L1 block. This is the moment when L1 and L2 compose synchronously.
 
-All order flow from L1 -- traders, aggregators, intent protocols like UniswapX -- can now hit the AMM on the L2 through proxy contracts. The trade executes atomically: the L1 transaction calls the proxy, the proxy resolves against the L2's AMM state, and the result is returned within the same L1 transaction.
+All order flow from L1 -- traders, aggregators, intent protocols like UniswapX -- can now reach the AMM on the L2 through proxy contracts. Each trade executes atomically: the L1 transaction calls the proxy, the proxy resolves against the L2's AMM state, and the result is returned within the same L1 transaction.
 
-**On gas costs:** there is overhead from the proxy mechanism and cross-chain execution table, but the L2 execution itself is cheap -- far cheaper than running the same AMM logic on L1. In aggregate, the gas cost of an L1-to-L2 AMM trade through the EEZ should be roughly comparable to a direct L1 AMM interaction.
+**On gas costs:** the proxy mechanism and cross-chain execution table do add overhead, but the L2 execution itself is cheap -- far cheaper than running the same AMM logic on L1. On balance, the gas cost of an L1-to-L2 AMM trade through the EEZ should be roughly comparable to a direct L1 AMM interaction.
 
 ### Phase 3: After the Synchronized Block
 
@@ -81,8 +81,8 @@ On an EEZ-enabled L2, this is not the case. Because the L2 must reorg whenever t
 
 Two properties limit the downside:
 
-- The L2 sequencer would not *reorder* transactions in a reorg -- some transactions might revert or execute differently due to changed L1 state, but the ordering remains intact.
-- A market maker whose arbitrage trade reverts loses gas costs, not inventory.
+- The L2 sequencer does not *reorder* transactions during a reorg. Some transactions may revert or execute differently due to changed L1 state, but their ordering remains intact.
+- A market maker whose arbitrage trade reverts loses only gas costs, not inventory.
 
 Still, the reduction in bidding aggressiveness is real and should not be understated. The MEV capture rate on an EEZ L2 will likely be somewhat lower than on an equivalent L2 with a finality-providing sequencer. The exact discount is an empirical question that depends on reorg frequency, attestation timing, and market makers' individual risk models. Over time, as market makers gain experience with the reorg profile and as L1 finality mechanisms improve, this gap may narrow -- but it will likely never fully close as long as the EEZ reorg coupling exists.
 
@@ -90,21 +90,21 @@ Still, the reduction in bidding aggressiveness is real and should not be underst
 
 ## Capturing MEV from L1 Atomic Transactions
 
-There is a subtlety worth addressing. When L1 traders interact with the L2 AMM through the synchronized block, they are executing atomic cross-chain transactions -- either the whole thing succeeds or it reverts entirely. Since capturing this arbitrage is lower risk and requires no inventory of its own (via flash loans), compared to settling arbitrage with two separate transactions, there are likely additional arbitrage opportunities between L1 and L2 prices.
+There is an important subtlety to address. When L1 traders interact with the L2 AMM through the synchronized block, they execute atomic cross-chain transactions -- the whole thing either succeeds or reverts entirely. Because these trades are risk-free and require no upfront inventory (they can use flash loans), they are strictly easier to execute than arbitrage settled across two separate transactions. This means atomic L1-to-L2 arbitrage will attract additional searcher activity, creating MEV that does not exist in a non-composable setup.
 
 We want the AMM to capture this MEV too.
 
 The solution is to extend priority ordering into the synchronized block itself:
 
-1. **L2-native transactions go first, ordered by priority.** These are the transactions the L2 sequencer has collected from its own chain. They include the MEV tax-paying arbitrageurs who compete to trade first against the AMM.
+1. **L2-native transactions go first, ordered by priority.** The L2 sequencer places its collected transactions at the top of the synchronized block. These include MEV tax-paying arbitrageurs competing to trade first against the AMM.
 
-2. **After L2-native transactions, the AMM unlocks for L1 callers.** The L2 sequencer enforces this by bundling all L2-native transactions first. The final transaction in the bundle is an operator transaction that unlocks the chain's AMM for external callers.
+2. **The AMM then unlocks for L1 callers.** The final transaction in the L2 bundle is an operator transaction that unlocks the AMM for external callers. Until this point, L1 transactions cannot interact with the pool.
 
-3. **L1 transactions must wait until the pool is unlocked.** By this point, the L2's priority auction has already captured the MEV -- the AMM's price has been moved to the true market price by the winning priority bidder.
+3. **L1 transactions execute after the unlock.** By this point, the L2's priority auction has already captured the MEV -- the AMM's price has been moved to the true market price by the winning priority bidder.
 
-**Why this is enforceable:** the L2 sequencer controls the bundle of transactions it submits to the based block builder. It collects all L2 transactions, orders them by priority, appends the unlock transaction, and submits the whole bundle. The based block builder includes this bundle as a single unit in the L1 block, followed by any L1-originated transactions.
+**Why this is enforceable:** the L2 sequencer controls the bundle it submits to the based block builder. It collects all L2 transactions, orders them by priority, appends the unlock transaction, and submits everything as a single bundle. The based block builder includes this bundle as an atomic unit in the L1 block, with L1-originated transactions placed after it.
 
-The result: MEV from L2-native arbitrage is captured via priority ordering, and MEV from L1 atomic arbitrage is also captured -- because by the time L1 transactions can touch the pool, the price has already been corrected by the priority auction.
+The result: MEV from both L2-native arbitrage and L1 atomic arbitrage is captured by the AMM. By the time L1 transactions can touch the pool, the priority auction has already corrected the price.
 
 ---
 
@@ -123,12 +123,12 @@ The EEZ AMM architecture combines:
 ### For liquidity providers
 
 - **More fee revenue** from L1's large order flow.
-- **Less adverse selection** -- MEV is captured by the AMM and returned to LPs, rather than extracted by arbitrageurs.
+- **Less adverse selection** -- MEV is captured by the AMM and returned to LPs rather than extracted by arbitrageurs.
 - **Sub-second price updates** from rapid L2 block times, minimizing loss-versus-rebalancing (LVR).
 
 ### For L1 traders
 
-The experience is seamless -- they interact with a proxy contract that behaves like a native L1 AMM, but is backed by deeper liquidity and tighter spreads thanks to the L2's MEV-capture mechanisms.
+The experience is seamless. Traders interact with a proxy contract that behaves like a native L1 AMM but is backed by deeper liquidity and tighter spreads, thanks to the L2's MEV-capture mechanisms.
 
 ---
 
@@ -138,7 +138,7 @@ The EEZ doesn't prescribe a single AMM design. It opens a *spectrum* of possibil
 
 - **Basic priority ordering** -- The simplest approach. The L2 sequencer orders by priority; AMMs charge MEV taxes as described in [Priority Is All You Need](https://www.paradigm.xyz/2024/06/priority-is-all-you-need). This captures single-application MEV effectively.
 
-- **McAMM-style auctions** -- The AMM explicitly auctions off the first trade right per block via a smart contract auction. The lead searcher pays no swap fee but pays through the auction; the proceeds flow to LPs as deeper liquidity.
+- **McAMM-style auctions** -- The AMM explicitly auctions off the right to trade first in each block via a smart contract. The lead searcher pays no swap fee but instead pays through the auction. The proceeds flow to LPs as deeper liquidity.
 
 - **Synchronized Priority Auctions (SPA)** -- Multiple AMMs and intent protocols (e.g., UniswapX) synchronize their priority auctions within the same block. A three-range auction structure -- baseline bids, multi-app bids, and baseline execution -- allows atomic settlement of cross-application MEV, capturing synergies that sequential transactions would miss.
 
