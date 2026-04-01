@@ -1,0 +1,463 @@
+nd iucr.bst should be used for references (using harvard.sty).
+% If you wish to use additional packages, please reference them in this document and Herrmann \IUCrCemaillink{alexxherrmann@live.com}}%
+\author[b]{Dan Robinson \IUCrCemaillink{dan@paradigm.xyz}}%
+\author[c]{Mallesh M Pai\IUCrCemaillink{mallesh.pai@gmail.com
+}}
+
+
+\affil[a]{Independent Researcher}
+\affil[b]{Paradigm}
+\affil[c]{Consensys and Paradigm}
+
+\begin{document} 
+\maketitle 
+
+\begin{abstract}
+This paper introduces a novel `Synchronized Priority Auctions' (SPA) framework designed to increase the efficiency of priority auctions by allowing multiple auctions to increase their likelihood of settling simultaneously in a single transaction. Building on the concept of priority auctions, we trifurcate the block into three consecutive priority ranges and accept three types of transactions (baseline bids, multi-app bids, and fallback execution). This enables different applications---such as UniswapX and AMMs---to synchronize their priority auctions and eliminate the trading risks associated with sequential transactions. No coordination among these applications is necessary, other than adopting the same cutoffs for priority ranges. As a result, this new framework is expected to enhance a variety of trading activities that rely on priority auctions, including improving MEV capture for liquidity providers, optimizing trade execution for trading intents, and enabling more efficient liquidations.
+\end{abstract}
+
+\keywords{ Priority Auctions, MEV capturing, Multi-App MEV, Atomic Trading, DeFi, Priority Ordering, Sequencing }
+
+
+\section{Introduction}
+In `Priority is All You Need' \cite{dan&white24}, Robins
+% please only use packages included in standard TeXLive distributions in order to
+% avoid compilation problems during the submission process.
+%------------------------------------------------------------------------------
+
+\documentclass{iucrjournals}
+
+% Add extra packages here, e.g.
+% \usepackage{myfavouritepackage}
+\usepackage{amsthm}
+\newtheorem{theorem}{Theorem}
+\newtheorem*{remark}{Remark}
+\title{Synchronized Priority Auctions (SPA)}
+
+% Authors and affiliations (uses the standard authblk package):
+% Author affiliations are indicated by lowercase letters in square brackets in the \author macro.
+% Affiliation and White introduce an innovative framework based on priority auctions. These auctions resemble Dutch auctions, starting from a high price and decreasing as the auction proceeds. However, unlike a traditional Dutch auction, where the price falls over time, here, the price falls with priority. On certain blockchains (particularly Layer-2 blockchains like Base where blocks are built by a semi-trusted sequencer), transactions within a block are ordered by their priority, so transactions offering higher bids secure an earlier opportunity to settle the auction.
+
+Priority auctions are finding applications in various domains: capturing MEV in new AMM designs \cite{balancer2025}, settling trade intents for protocols like UniswapX \cite{uniswapx2025}, mitigating oracle-induced MEV \cite{moonwell2025}, and facilitating new liquidation mechanisms \cite{moonwell2025}.
+
+In all these applications, a higher transaction priority translates to a higher auction price and, therefore, to more profit for the apps. For example, MEV-focused AMMs auction the right to trade first against their liquidity, while UniswapX’s trading intents sell tokens to the highest bidder. These approaches work well when only one application employs a priority auction in a transaction. However, challenges emerge when multiple applications simultaneously use priority auctions that must be settled within the same transaction.
+
+Often, settling multiple priority auctions atomically in a single transaction is more efficient. For example, consider two UniswapX orders offering the opposite sides of a trade (e.g., 3,000 USDC for 1 ETH and 1 ETH for 3,000 USDC). Matching these orders directly within a single transaction reduces settlement and volatility risks that would otherwise arise in two separate transactions. When multiple priority auctions are settled together, we refer to the extra gains from atomicity as the \emph{Synchronized Priority Auction Benefit (SPA-Benefit)}.
+
+In this paper, we present a new design pattern that synchronizes different priority auctions within the `Priority is All You Need' framework, capturing the SPA-Benefit through a more efficient and synchronized settlement. We further explore how an enhanced sequencing method could make these auctions more effective.
+
+\section{Improvement Potential for Priority Auctions}
+
+In the following, we illustrate some inefficiencies of settling priority auctions in sequential transactions with two examples: one involving UniswapX orders and the other involving AMMs.
+
+\subsection{Priority Auctions Refresher}
+
+A priority auction is essentially a \emph{descending-price} mechanism that sets its clearing price based on transaction priority.\footnote{The priority of a transaction can be defined as its gas price minus the base fee. It is often described in units of Gwei, which is technically Gwei (one billionth of 1 ETH) per gas used.} To see this in action, consider how UniswapX leverages such auctions. Suppose a user creates an order to sell 1 ETH for at least 3,000 USDC. Potential counterparties (often called \emph{fillers}) then compete by submitting transactions with a chosen priority fee. The sequencer arranges these transactions in decreasing order of priority fees. Under UniswapX’s rules, each increment in priority fee corresponds to an increase above the user’s minimum acceptable price; the precise mapping (e.g., 1000 USDC per 1 Gwei of priority) can be either linear or non-linear.
+
+For example, if 1 Gwei of priority translates into an additional 1000 USDC, a priority bid of 0.010 Gwei would net the user an extra 10 USDC on top of their limit price of 3000 USDC. Since transactions are ordered in \emph{descending} priority, the participant who offers the highest fee has the earliest opportunity to settle the trade, thereby giving the user the most favorable fill price.
+
+%Let us begin by considering a priority auction in the context of a UniswapX transaction. This is a descending auction mechanism in which the clearing price is inversely related to the transaction priority. Consider, for example, an order selling 1 ETH for at least 3000 USDC. 
+
+%Fillers can offer to fill this transaction by submitting a transaction with an associated priority. The price at which the user's transaction fills will depend on the priority. For example, the rules could map $1000$ USDC per Gwei of priority additional to the limit price defined by the user (this is a parameter that can be set by UniswapX, and can even be a non-linear function of priority). That means a transaction offering to fill the order with a priority of 0.010 Gwei translates into a payment of 10 USDC to the user ($1000 \times 10 \times 10^{-3}$ = 10) additional to the proceeds given by the limit price. Transactions are ordered in decreasing order of priority fee, so the highest priority transaction offering to fill the user's trade succeeds, and the user receives the highest price. 
+
+\subsection{UniswapX Improvement Potential}
+Now consider two opposing orders:
+
+\begin{enumerate}
+    \item An order selling 1 ETH for at least 3000 USDC.
+    \item An order selling 3015 USDC for at least 1 ETH.
+\end{enumerate}
+
+ For each order, the optimal priority for a transaction that aims to fill that order determines its best possible settlement price. If these orders were to be settled atomically, the optimal single transaction priority would be some weighted average of the two individual optimal priorities. However, in a traditional priority auction system, this shared priority may be lower than the optimal priority needed to settle one of the orders independently. As a result, these auctions would probably be settled in different transactions.
+
+\begin{figure}[ht] %
+\label{fig:unix_1}
+\begin{center}
+\includegraphics[width=0.8\textwidth]{uniXnoCow2.png} % NB use pdflatex for non-postscript
+\end{center}
+\caption{Different priorities are likely used to settle opposite UniswapX orders} % NB \protect\cite{...} is required in floating figures
+\end{figure}
+
+However, if these two orders could be atomically matched, they could simply fill each other’s liquidity directly. This would eliminate the need for external market makers (and their fees) by allowing on-chain arbitrageurs or searchers to fill both orders without carrying any settlement or volatility risk. Settling both auctions at once enhances price discovery and secures better overall execution for both sides.
+
+
+\subsection{AMM Improvement Potential}
+A similar situation arises when trying to use priority auctions to reduce arbitrage losses in AMMs, in solutions such as \cite{balancer2025}. In a simple priority auction, each AMM would essentially auction off the right to be ``first'' to trade against its pool. By selling this right, the AMM captures MEV that might otherwise be siphoned away by arbitrageurs, thereby protecting its liquidity providers (LPs).
+
+Now imagine two AMMs offering the same trading pair, each starting at different prices. An arbitrageur wanting to profit from the price gap typically buys a token from the underpriced AMM and then sells it to the overpriced AMM. However, if these two AMMs do not allow trades at exactly the same priority level, the arbitrageur must use two separate transactions, incurring both inventory risk (holding tokens between transactions) and settlement risk (if one leg fails).
+
+By contrast, aligning both AMMs so that a single atomic transaction can trade against both pools simultaneously would greatly reduce risk and improve efficiency. 
+
+\begin{figure}[ht] %
+\label{fig:amm_1}
+\begin{center}
+\includegraphics[width=0.5\textwidth]{amm_1.png} % NB use pdflatex for non-postscript
+\end{center}
+\caption{Different priorities are likely used to capture MEV from AMM with the same tokens} % NB \protect\cite{...} is required in floating figures
+\end{figure}
+
+\section{Synchronized Priority Auction Design}
+
+In this section, we assume a ``competitive priority ordering'' setup, meaning a sequencer orders all incoming transactions for the next block by their priority fee and then constructs the block accordingly. An anti-censorship mechanism ensures the sequencer must accept all proposed transactions until the block is full.
+
+The key insight for the construction is to enable applications (here called SPA apps) to synchronize their priority auctions to a common transaction priority by running several auctions. This section outlines the design and core mechanics of the proposed procedure.
+
+Note that synchronized priority auctions can be implemented entirely at the application layer, without special support from the sequencer (although, as discussed in section \ref{scheduling}, there is a general-purpose feature that sequencers can support that makes these auctions more efficient). Additionally, SPA apps do not have to coordinate with or even be aware of other SPA apps in order to compose with them, although they do need to use the same priority ranges.
+
+ The procedure takes place within a single block. It contains multiple kinds of bids, as we describe below.
+ In particular, the procedure trifurcates the block into three consecutive priority ranges. The lower bound of the first range is referred to as the \emph{Minimum Baseline Priority}. The lower bound of the second range is referred to as \emph{Minimum SPA priority}. These values will be referenced multiple times throughout this section.
+
+    
+\begin{enumerate}
+\item \textbf{Baseline Bids (Priority Range 1)}
+\subitem \textbf{Process:} In the first range, each application independently collects “baseline bids” from traders or arbitrageurs. A baseline bid represents a guaranteed level of compensation that a trader is willing to pay for the auction settlement within the current block for a specific application (e.g., UniswapX user transaction).
+These transactions must have a priority fee at least as high as the Minimum Baseline Priority. Each baseline bid must lock in the compensation at the time of order placement.
+
+\subitem \textbf{Bidding Logic:}  The bid’s transaction priority reflects the auction price for the app (i.e., a lower priority translates to a lower price bid). The baseline bid with the highest priority wins the right to settle the auction unless a superior bid appears in the next range. However, the eventual payment follows a Vickrey (second-price) rule, meaning that if no multi-app bid outbids it in the next range, the winner pays only the second-highest baseline price.
+
+\subitem \textbf{Outcome:} Baseline bids act as unconditional fallback commitments. If, in the next range, no multi-app bid improves upon a given baseline, the highest baseline bid for each application can be subsequently executed in priority Range 3. Consequently, Range 1 establishes a ``floor'' bid for each application, anchoring the outcome of bids in the next range.
+
+\item \textbf{Multi-App Bids (Priority Range 2):}
+
+\subitem \textbf{Process:} In the next range ``multi-app bids'' are collected that atomically interact with multiple applications and auctions in a single transaction. Typically, sophisticated routing contracts are used to bundle these cross-application interactions, allowing early reverts and recovery from partial execution failures.
+
+\subitem \textbf{Bidding Logic:} Such transactions' priority  must lie between the Minimum Baseline priority and the Minimum SPA priority. At the latter priority, the auction closes only at the baseline price---the price from the highest baseline bid---for each app. However, for any priority higher than the Minimum SPA priority, each app charges an increased price on its auction: in particular, the bidder pays each app included in the bid the highest baseline bid for that app plus some SPA-benefit that is a function of the bid's associated priority fee.  As a result, a higher priority translates to a higher SPA-Benefit for all apps included in that transaction. A bid can contain an associated maximum total payment, limiting the total amount it pays out. If the baseline bids for the apps touched by the bid plus the total SPA-benefits exceeds this funding amount, the bid transaction reverts. 
+
+\subitem \textbf{Settlement:} Transactions in this range settle immediately, in decreasing order of priority fees. They might revert because there is insufficient funding given or for reasons extrinsic to the auction. If the priority auction to be touched also has already been settled, then they will also likely revert. Settlement is immediate and atomic, and thus, such transactions can interact with multiple apps in a single step or use flash-loans, thereby reducing inventory and settlement risk for traders.
+
+\subitem \textbf{Incentive Structure:} 
+If a multi-app bid outbids the highest and second-highest bids from the baseline auction, it must refund these bids for their gas costs. This ensures that baseline bids do not incur any cost if they do not win the auction. 
+
+\item \textbf{Baseline Execution (Priority Range 3):}
+\subitem \textbf{Process:} If no multi-app bids were successful in Range 2 for a specific app, the highest baseline bid from Range 1 for each app is executed with the price of the second-highest bid. The gas cost for placing the second-highest bid is refunded by the auctioneer.
+
+\subitem \textbf{Outcome:} This ensures that the baseline bids function like a fallback mechanism in cases where no multi-app bid offers a superior combination of baseline + SPA-Benefit.
+\end{enumerate} 
+
+\begin{remark}
+Technically, Range 3 exists only to book-keep and to execute the highest baseline bid for an application if there are no bids in Range 2 involving that application. That said, this baseline bid execution does not need to occur in the same block---it could occur sometime later, such as the next time any transaction interacts with the application.
+\end{remark}
+\begin{figure}[ht] %
+\label{fig:3rounds}
+\begin{center}
+\includegraphics[width=0.99\textwidth]{3prioranges.png} % NB use pdflatex for non-postscript
+\end{center}
+\caption{Listing all three ranges for the synchronized priority auction} % NB \protect\cite{...} is required in floating figures
+\end{figure}
+In essence, this three-range structure lets each app collect baseline bids independently in Range 1, enables multi-app synergies in Range 2, and finalizes any unresolved baseline bids in Range 3. The transaction’s priority reflects the auction settlement price for the app. As a result, transactions offering higher average auction settlements to all involved auctions gain priority.
+
+Such an auction mechanism has not been presented in the traditional literature, at least to our knowledge. However, it has similarities with combinatorial clock auctions as described in “A Practical Guide to the Combinatorial Clock Auction” \cite{clockAuction}, as they also use baseline bids to optimize the auctioning process.
+
+Recently, the paper "Fair Combinatorial Auction for Blockchain
+Trade Intents" \cite{trade-intend} likewise employs an auction (called fair combinatorial auction) to settle trade intends. They are even using the concept of “baseline bids” to filter for “fair combinatorial solutions.” Our approach differs, as we use baseline bids to determine payouts and adjust fee-curves. This solves some challenges that fair combinatorial auctions have with "unfair" surplus shifts within the baseline bid limits between different orders.
+
+Additionally, our new auction design unifies MEV capture and trade‑intent settlement into a unified, on‑chain mechanism, unlocking new synergies at block‑building time.
+
+\begin{figure}[ht] %
+\label{fig:unix_3}
+\begin{center}
+\includegraphics[width=0.8\textwidth]{unixwithSpa.png} % NB use pdflatex for non-postscript
+\end{center}
+\caption{Showing the baseline bids and their impact on the synchronized priority auction for the auction payout for UniswapX orders} % NB \protect\cite{...} is required in floating figures
+\end{figure}
+
+\subsection{SPA for UniswapX}
+UniswapX can adopt the SPA framework to improve its on-chain auction process:
+\begin{enumerate}
+    \item \textbf{Baseline Bids (Range 1)}
+	In the highest priority range, UniswapX starts collecting baseline bids. These bids function as minimum prices for orders if no multi-app bids arise.
+	Each bidder locks in a bond covering their baseline bid. The second-highest price from the Vickrey priority auction is guaranteed as the UniswapX order price, unless the highest-bid's price is beaten by a better multi-app bid.
+
+    \item \textbf{Multi-App Bids (Range 2)}
+    After gathering baseline bids, UniswapX accepts multi-app transactions. These multi-app bids allow a single transaction to atomically target UniswapX alongside other decentralized applications. This includes not only apps that are using SPA themselves, but also apps that are running ordinary priority auctions, and apps that are not priority-aware at all.
+    From a technical standpoint, each multi-app bid comes with a priority. UniswapX then charges an additional SPA-Benefit, on top of the baseline, according to that priority. Since transactions are ordered by priority, the higher the auction settlement price from the transaction, the earlier the transaction is sequenced for settlement.
+
+    \item \textbf{Baseline Execution (Range 3)}
+    In the final range, the highest baseline bid from Range 1 is executed at the second-highest bid's price if the highest price was not outbid by a more attractive multi-app offer.
+    This fallback mechanism guarantees stability. Even if multi-app bids fail to materialize, UniswapX can finalize trades at each bidder’s baseline level. As a result, there is always a clear path to settlement without leaving participants stuck in perpetual waiting or losing valuable liquidity to other opportunities.
+    
+\end{enumerate}
+
+
+
+By coordinating orders across multiple platforms, UniswapX can enable coincidence of wants, provide lower risk for bidders, and offer an overall better price for UniswapX users.
+
+\subsubsection{Numerical example}\label{sec:example}
+
+Suppose there are two opposite UniswapX orders:
+\begin{enumerate}
+    \item Order A: Sell 1 ETH for at least 2,990 USDC.
+    \item Order B: Sell 3,010 USDC for at least 1 ETH.
+\end{enumerate}
+For illustrative purposes, we assume UniswapX defines the three distinct priority ranges as shown in Table \ref{tab:priority-example}.
+
+\begin{table}[ht]
+    \centering
+    \caption{Definition of the Three Priority Ranges}
+    \label{tab:priority-example}
+    \begin{tabular}{lccc}
+        \hline
+        \textbf{} & \textbf{Higher Boundary (Gwei)} & \textbf{Lower Boundary (Gwei)}  \\
+        \hline
+        % Example row 1
+        Priority Range 1 & 3 & 2  \\
+        % Example row 2
+        Priority Range 2 & 2 & 1  \\
+        % Example row 3
+        Priority Range 3 & 1 & 0.8  \\
+        \hline
+    \end{tabular}
+\end{table}
+
+Furthermore, we assume the following linear pricing for the bidding value in the priority ranges:
+
+\begin{enumerate}
+    \item For the baseline bids for Order A, we assume a linear ‘fee curve’ describing the additional value provided to the auction from 3 Gwei down to 2 Gwei, mapping $1000$ USDC at the upper end (3 Gwei) to 0 USDC at the lower end (2 Gwei).
+
+    \item For the baseline bids for Order B, we also assume a linear `fee curve' describing the additional value provided to the auction from 3 Gwei down to 2 Gwei, mapping  $1$ ETH at the upper end (3 Gwei) to 0 ETH at the lower end (2 Gwei).
+
+    \item Furthermore, for the multi-app bids, we also assume a linear ‘fee curve’ from 2 Gwei down to 1 Gwei, mapping $1$ ETH at the upper end (2 Gwei) and 0 ETH at the lower end (1 Gwei) for both orders. 
+\end{enumerate}
+For simplicity, let us assume 1 ETH is roughly valued at 3,000 USDC in the market.
+
+Under these assumptions, we illustrate a theoretical example in three ranges.
+
+\textbf{Range 1: Baseline Bids}
+Each order first gathers its baseline bids. Let us assume the following orders:
+\begin{enumerate}
+    \item First baseline for Order A: 2,993 USDC for 1 ETH 
+    
+    (Priority: 2 + 0.003 Gwei).
+    \item Second baseline for Order A: 2,991 USDC for 1 ETH 
+    
+    (Priority: 2 + 0.001 Gwei).
+    \item First baseline for Order B: 1.001 ETH for 3,010 USDC 
+    
+    (Priority: 2 + 0.001 Gwei).
+    \item Second baseline for Order B: 1.0005 ETH for 3,010 USDC 
+    
+    (Priority: 2 + 0.0005 Gwei).
+\end{enumerate}
+If no better offers appear in the next range, the highest baseline bids will each settle at the price of the second-highest bid.
+
+\textbf{Range 2: Multi-App Bids}
+In the second range, traders can submit multi-app bids, which include an extra “SPA-Benefit” paid to each order when multiple deals are bundled into a single transaction.
+Example multi-app bids might be:
+
+\begin{enumerate}
+    \item Bid X: Paying 0.0015 ETH SPA-Benefit per order
+		(Priority: Minimum SPA priority + 0.0015 Gwei).
+    \item Bid Y: Paying 0.002 ETH SPA-Benefit per order 
+		(Priority: Minimum SPA priority + 0.002 Gwei)
+\end{enumerate}
+These bids aim to settle both orders in one atomic transaction, minimizing any price or settlement risk for the bidder. For simplicity, in this example, we assume that both bids are sufficiently funded so that the maximum payment is not relevant.
+
+\textbf{Selecting the Winning Multi-App Bid}
+	
+Because Bid Y has the highest priority, it executes first. Each app will charge a higher price in the second range based on its new priority (Minimum SPA priority + 0.002 Gwei)
+
+\textbf{Final Payout Computation}
+
+When Bid Y settles, the final payout for each order is:
+\begin{enumerate}
+    \item Order A:
+    \subitem Baseline: 2,993 USDC
+    \subitem SPA-Benefit: 0.002 ETH (Charged at Minimum SPA priority + 0.002 Gwei)
+    \subitem Final Conversion: 2,993 USDC + 0.002 ETH is roughly 2,999 \$ 
+    \item Order B:
+    \subitem Baseline: 1.001 ETH
+    \subitem SPA-Benefit: 0.002 ETH (Charged at Minimum SPA priority + 0.002 Gwei)
+    \subitem Final Conversion: 1.001 ETH + 0.002 ETH = 1.003 ETH
+\end{enumerate}
+In other words, each order ends up receiving slightly more than its baseline bid, due to the multi-app synergy.
+
+The payout for the owner of the Bid Y is the following:
+\begin{enumerate}
+    \item By settling Order A, they receive 1 ETH and have to spend  0.002 ETH and  2,993 USDC
+    \item By settling Order B, they receive 3,010 USDC and have to spend 1.003 ETH
+\end{enumerate}
+
+In total, the bidder earns 17 USDC and - 0.005 ETH, which is worth approximately \$ 2 at 3000\$/ETH.
+
+\subsection{SPA for AMMs}
+
+AMMs can likewise integrate the SPA concept to capture more MEV:
+\begin{enumerate}
+    \item \textbf{Baseline Bids (Priority Range 1)}
+	Each AMM runs a Vickrey baseline auction, effectively selling the right to be “first” to trade against its pool.
+	These baseline bids represent the minimum MEV compensation that each AMM is willing to accept in return for early access to its liquidity.
+
+\item \textbf{Multi-App Bids (Priority Range 2)}
+	In the second range, traders can place multi-app bids, specifying how much additional MEV they can capture by simultaneously trading on several AMMs.
+	The transaction priority determines the amount of MEV compensation each app charges, meaning a higher priority will make the trader pay a higher Multi-App MEV.
+
+\item \textbf{Baseline Execution (Priority Range 3)}
+If no multi-app bid exceeds the cumulative baseline bids, each AMM’s baseline offer is executed.
+This ensures that every AMM still secures its baseline MEV, protecting liquidity providers from external arbitrage.
+
+\end{enumerate}
+
+\begin{figure}[ht] %
+\label{fig:amm_2}
+\begin{center}
+\includegraphics[width=0.8\textwidth]{AMMwithSPa.png} % NB use pdflatex for non-postscript
+\end{center}
+\caption{Showing the baseline bids and their impact on the synchronized priority auction for the auction payout for MEV capturing AMMs} % NB \protect\cite{...} is required in floating figures
+\end{figure}
+
+The value of the total SPA-Benefit will be split between the apps. Each app receives the baseline MEV plus the SPA-Benefit it charges, as shown in the figure \ref{fig:amm_2}. 
+
+Using this three-range auction design, both UniswapX and AMMs can benefit from bundling transactions. The result is a more efficient market that captures more total MEV for the participating applications, reduces risk for traders, and provides better overall execution than simple one-dimensional priority auctions.
+
+\section{Design Challenges and Solutions}
+
+\subsection{Bidding Complexity} 
+One major challenge in the SPA bidding process is that a bidder for Range 2 does not necessarily know the exact baseline bids from Range 1. 
+There are likely two sensible bidding strategies we can consider:
+\begin{enumerate}
+    \item A bidder assumes that the baseline bids auction will reveal the correct baseline and focuses on estimating the SPA-Benefit for the transaction submission.
+    \item A bidder estimates the total compensation across multiple apps and then, in order to calculate the SPA-Benefit and the priority, must also estimate each app’s baseline bids.
+\end{enumerate}
+
+If a trader chooses the second strategy, a straightforward workaround for guessing the baseline bids is to submit multiple transactions with the same total auction compensation, but each with a different SPA-Benefit (priority). The highest priority transaction which is sufficiently funded given the baseline bids will succeed. This technique, however, can also lead to higher on-chain “spam” (i.e., reverted transactions).
+
+Fortunately, the gas cost for each additional transaction is relatively small --- at least on L2s. The main overhead is the Ethereum transaction initiation fee (e.g., 21k gas to initiate) plus a small amount to read the baseline bids from each app and perform arithmetic checks. Later, the sequencer might also be modified to support revert protection for these cases. Recent work  \cite{zhu2025quantifyingvaluerevertprotection} has shown that revert protection improves priority auction efficiency and market efficiency for AMM in general.
+
+Also, if another transaction has already filled a priority auction, this is marked in the apps, and the new transaction will quickly revert, thereby wasting only minimal gas.
+
+Still, it is preferable to reduce or avoid this spam altogether. We next describe a sequencer feature that can be used to solve this challenge.
+
+\subsection{Scheduling Transactions with a Specified Priority} \label{scheduling}
+One notable challenge in multi-application bidding is the potential for bidding ``spam,'' as described in the previous section. To mitigate this issue, we propose introducing a  \textbf{Transaction Scheduling Contract (TSC)} that facilitates on-chain scheduling of transactions with specific priorities within a single block.
+\subsubsection{Overview of the Transaction Scheduling Contract}
+Under this framework, anyone can schedule a transaction by posting an initial transaction to the TSC, specifying:
+\begin{enumerate}
+    \item \textbf{Transaction Payload:} The target address, calldata, value, and expected gas usage for the transaction.
+    \item \textbf{Scheduling Priority:} A priority for the future transaction (often lower than the initial submission’s priority).
+    \item \textbf{Scheduling Block:} The block number in which the transaction should be executed.
+\end{enumerate}
+
+ 
+Upon receiving this information, the TSC emits an event containing the relevant parameters. A sequencer supporting such a TSC contract will monitor the TSC’s events and insert a new transaction into the block---potentially the same block---with priority and input based on the events. The transaction will only be executed in a full block if the scheduled priority is higher than the block cutoff priority.
+
+\subsubsection{Usage for Auction Bidding}
+A trader (or “MEV searcher”) can use this TSC by submitting a transaction that performs the following steps:
+\begin{enumerate}
+    \item \textbf{Reading Baseline Bids:} Before scheduling a transaction at a revised priority, a searcher can query the baseline bids stored by various applications (e.g., UniswapX orders, AMM trades, or other dApps).
+
+	\item \textbf{Computing SPA-Benefit:} Using this information, the bidder calculates on-chain the exact portion of the total compensation to spend in the Range 2 auction---the SPA-Benefit that remains to be distributed among the involved auctions beyond the baseline payments.
+
+	\item \textbf{Priority Adjustment:} Based on these calculations, the bidder computes the optimal priority such that the total compensation does not exceed its budget.
+
+	\item \textbf{Scheduling:} Lastly, this information is relayed to the TSC. The TSC then schedules the transaction at the specified priority in the same block to execute the multi-app bid.
+
+\end{enumerate}
+
+This mechanism significantly reduces spam, as it enables searchers to efficiently calibrate their bids in response to updated information (e.g., baseline bids) within the same block, thereby minimizing wasted gas and preventing network congestion.
+
+\subsubsection{TSC Reference Implementation}
+A reference implementation of such a Transaction Scheduling Contract can be found in the following repository:
+
+\url{https://github.com/danrobinson/callback-scheduler}.
+
+This prototype illustrates the core principles of the TSC approach, including the architecture for event emission, priority reconfiguration, and seamless integration with a specialized sequencer.
+
+\subsection{Fair SPA-Benefit Allocation }
+
+The proposed mechanism for capturing the SPA-Benefit offers substantial flexibility in how SPA apps set their “fee curves” (i.e., how they map transaction priority to the final auction price). In theory, an application with a very steep price curve, where even a small increase in priority results in a disproportionately large price increase, can capture a significant portion of the SPA-Benefit. However, such an approach comes with the risk of exclusion: if the price is deemed excessive, arbitrageurs or searchers may simply avoid including that application in multi-app bundles, opting instead to transact with other, more moderately priced platforms with higher priority transactions.
+
+Within one particular app, these challenges do not arise, as the app can enforce one fee curve for all participants of the app, such that the SPA benefit is equally distributed among the users of the app.
+
+\subsection{Incentives for the Baseline Auction}
+
+We demonstrate that bidding less than  one's true valuation for the individual item, minus the gas costs incurred, is a weakly dominated strategy--as long as some basic assumptions hold. 
+
+Firstly we assume that this is effectively a sealed-bid auction, i.e.,  all baseline bids are sealed by the sequencer, ensuring no information is leaked before the auction concludes. We assume that agents are standard payoff maximizers, where their payoff is their net profit.  Further, we assume that:
+\begin{enumerate}
+\item \textbf{Revert Protection:} The sequencer provides revert protection for baseline bids. This means that any bid priced lower than the top two bids will automatically revert without imposing any cost on the bidder.
+\item \textbf{Gas Cost Refunds:} If a multi-app bid outbids the highest baseline bid, it is required to refund the gas costs incurred by both the highest and second-highest baseline bidders. If there is no multi-app bid, the seller refunds the gas costs for the second-highest bid.
+\end{enumerate}
+
+\begin{theorem}\label{thm:no-tsc} Suppose assumptions (1)--(2).  Then, in the baseline auction, it is a weakly dominated strategy for any agent whose valuation for any single app exceeds their gas fees to bid less than their net value. 
+\end{theorem}
+
+\begin{proof}
+ The theorem is reminiscent of the classic result of Vickrey (see, e.g., Proposition 2.1 of \cite{krishna2009auction}), which shows that in a Vickrey auction, it is a dominant strategy for all bidders to bid their value as long as that is positive.  
+
+To see this, fix any profile of bids. Suppose a baseline bidder bids below their net value. We now show that increasing an agent's bid up to net value can only weakly increase the agent's payoff. In particular, consider the following cases:
+\begin{itemize}
+    \item Given all other bids, this baseline bidder was winning the auction: In this case, increasing the bid to value does not affect the bidder's payoff since the bidder's payment stays the same (as set by the second-highest baseline bid for that app). 
+    \item Given all other bids, this baseline bidder was losing the auction, but increasing it to their value still causes them to lose: In this case, by assumptions 1 and 2, the bidder gets a net payoff of 0 for either bid. 
+    \item Given all other bids, this baseline bidder was losing the auction, but increasing it causes them to win: when losing the auction, the bidder takes home a net payoff of 0 by assumptions 1 and 2. Conversely, by increasing their bid to their value, they win with a strictly positive profit (since their payment is determined by the lower second-highest baseline bid).
+\end{itemize}
+Since the net valuation of a baseline bidder is their value for winning that app minus their gas costs, the theorem follows. 
+
+Note that unlike a standard Vickrey auction where a bidder cannot benefit (and may sometimes be strictly worse-off) by bidding above their value, here, it is possible that, a baseline bidder may   benefit from bidding \emph{higher} than their true valuation. To see this, recall the numerical example in Section \ref{sec:example}, and suppose the multi-app bids are scheduled via the transaction scheduler. Suppose the high bidder for Order A increases their priority to 2.030 Gwei. This corresponds to offering to fill Order A for \$3020 (2990 + 30). In this case, given our assumed value for bidders X and Y, the transaction scheduler will no longer find it profitable to place a bid for either of them. The high bidder for Order A will now win but continue to pay only the second-highest bid, so this higher-than-valuation bid is a profitable deviation (relative to bidding their true valuation, in which case they make nothing). A similar logic would apply in the setting without the transaction scheduler if we modify the example to include appropriate maximum payments for bids X and Y. 
+\end{proof}
+
+
+
+
+\section{Efficiency Evaluation}
+
+Our proposed mechanism achieves higher efficiency than traditional single-application priority auctions primarily because it allows for atomic settlement of trades. This should lead to more aggressive bidding and, in turn, better auction outcomes for the applications involved.
+
+Nevertheless, there are theoretical scenarios in which even more efficient systems could be developed. For example, consider four applications, each with certain SPA-Benefits. Suppose a multi-app transaction combining Applications 1 and 2 has slightly higher priority than one combining Applications 1 and 3, or Applications 2 and 4, when assessed individually. However, it could happen that a combined pair of transactions, one for Applications 1 and 3 and another for Applications 2 and 4, would produce an even higher aggregate auction compensation than simply pairing Applications 1 and 2.
+
+Under our current approach, the solution with the single highest bid (e.g., the (1,2) pair) would be selected, even though combining (1,3) and (2,4) could, in principle, provide more total value to the applications. Addressing this challenge would require a combinatorial auction mechanism that checks many possible transaction groupings. Such an approach can significantly increase computational and latency overhead.
+
+So, while the proposed three-range design improves efficiency compared to standard priority auctions in most cases, it is not guaranteed to capture every possible improvement in multi-app synergies. Future research may focus on advanced combinatorial mechanisms or more sophisticated sequencing rules to overcome these limitations without incurring excessive complexity.
+
+Quantifying the price improvements achieved by settling trade intents through synchronized priority auctions is an important research question. Similarly, analyzing the expected fee increase for AMMs employing synchronized priority auctions compared to standard priority auctions would provide valuable insights. However, both topics constitute distinct research challenges and are left for future work.
+
+\section{Conclusion}
+
+We present a novel design to improve the efficiency of priority auctions under existing priority-based ordering systems. Our approach centers on a three-range auction mechanism that synchronizes priority auctions across multiple decentralized applications, allowing them to settle in a single, atomic transaction. By facilitating atomic settlement, we reduce the risk for bidders, which leads to more efficient auctions. This can enhance a variety of trading activities that rely on priority auctions—including settlement of UniswapX orders and AMMs' MEV capture.
+
+We also address key challenges in multi-app coordination, such as the potential for bidding “spam” and the complexity of baseline bid placement. We propose a Transaction Scheduling Contract as one practical solution, allowing bidders to dynamically adjust priorities and bids in a more efficient manner. Furthermore, we show that bidding less than one's true valuation minus the gas costs is a weakly dominated strategy for the baseline auctions--under some basic assumptions.
+
+By synchronizing priority auctions, we have shown a pathway to improve liquidity by capturing MEV more efficiently, offering better price discovery for traders, and reducing overall risk in on-chain markets.
+
+\appendix % if required
+
+\begin{acknowledgements}
+We sincerely appreciate Ciamac Moallemi for his invaluable contributions. His supervision and initial motivation were instrumental in guiding this work on atomic priority auction settlement. 
+\end{acknowledgements}
+
+\begin{funding}
+We are grateful for the funding of this research project by `The Latest in DeFi Research' fellowship.
+\end{funding}
+
+
+\bibliography{iucr} % basename of .bib file
+
+
+\end{document}                    
+%------------------------------------------------------------------------------
+% Template file for the submission of articles to IUCr journals in LaTeX2e
+% using the iucrjournals document class (file iucrjournals.cls)
+% This work has been dedicated to the public domain
+% License: CC0 1.0 Universal
+% https://creativecommons.org/publicdomain/zero/1.0/
+%------------------------------------------------------------------------------
+% This template file and associated class and style files produce documents in
+% a preprint style suitable for submission and review purposes. 
+% The iucrjournals.cls requires a small selection of packages from standard TeXLive
+% distributions and contains a minimal set of macros to define content and apply 
+% formatting. BibTeons (referenced by the lowercase letters in square brackets) are listed after all the authors have been defined.
+% The email addresses of corresponding/contact authors can be included using:
+% \IUCrCemaillink{corrauthor@org.org}
+% Other co-author email addresses can be included using:
+% \IUCrEmaillink{coauthor@org.org}
+% ORCiDs can be included using:
+% \IUCrOrcidlink{xxxx-xxxx-xxxx-xxxx}
+% Author footnotes can be included using:
+% \IUCrAufn{Text...}
+% and to apply the same footnote to another author use:
+% \IUCrAufn[1]{} 
+% where the number in square brackets refers to the numerical order of the 
+% previously defined footnote.
+% For example:
+% \author[a]{Anne Author\IUCrCemaillink{corrauthor@org.org}\IUCrOrcidlink{xxxx-xxxx-xxxx-xxxx}}
+ 
+\author[a]{Alexander
