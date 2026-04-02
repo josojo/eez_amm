@@ -57,7 +57,11 @@ The L2 sequencer produces rapid sub-blocks (every 250ms), each ordered by priori
 
 Because the block time is so short, price movements between consecutive L2 blocks are small. Any MEV that arises -- from CEX-DEX arbitrage, for example -- gets captured by the AMM via MEV taxes. The arbitrageur who trades first pays a fee proportional to their priority, and that fee flows to the AMM's liquidity providers.
 
-Over a 12-second Ethereum slot, the L2 produces ~48 sub-blocks. In each one, the AMM captures a large share of the MEV through priority ordering. The effectiveness depends on how competitive the priority auction is at these speeds -- at 250ms block times, latency between searchers and the sequencer starts to matter, and searchers with lower latency may have an edge. This means the priority auction may not be perfectly competitive in every sub-block, but the sheer number of auction rounds (48 per slot) still provides substantial MEV capture in aggregate. The only MEV that is structurally uncapturable is the sliver created during the brief window between the *last* L2 sub-block and the synchronized L1 block -- a gap of at most 250ms.
+However, not all 12 seconds of the Ethereum slot are available for MEV capture. As discussed in Phase 2, current proving technology requires approximately 3 seconds to generate the validity proof for the L2 state transition. This means the L2 sequencer must issue its slot-ending block ~3 seconds before the Ethereum block deadline, so that the proof can be generated in time for the L1 builder to include it. The L2 therefore produces priority-ordered sub-blocks for only the first ~9 seconds of the slot -- roughly 36 sub-blocks. In each one, the AMM captures a large share of the MEV through priority ordering.
+
+The effectiveness depends on how competitive the priority auction is at these speeds -- at 250ms block times, latency between searchers and the sequencer starts to matter, and searchers with lower latency may have an edge. This means the priority auction may not be perfectly competitive in every sub-block, but the sheer number of auction rounds (36 per slot) still provides substantial MEV capture in aggregate.
+
+The remaining ~3 seconds -- the proving window -- represent a gap during which the L2 is not producing new blocks and therefore cannot capture MEV via priority ordering. Any price movements during this window create arbitrage opportunities that will be captured by L1 searchers in the synchronized block, not by the AMM. This is a meaningful limitation: 3 seconds is a quarter of the Ethereum slot, and asset prices can move significantly in that time, especially during volatile markets. The MEV generated in this window is effectively leaked.
 
 ### Phase 2: The Synchronized Block
 
@@ -65,7 +69,19 @@ Shortly before the Ethereum block is finalized, the L2 sequencer issues a *slot-
 
 All order flow from L1 -- traders, aggregators, intent protocols like UniswapX -- can now reach the AMM on the L2 through proxy contracts. Each trade executes atomically: the L1 transaction calls the proxy, the proxy resolves against the L2's AMM state, and the result is returned within the same L1 transaction.
 
-**On gas costs:** the proxy mechanism, cross-chain execution table, and on-chain verification of the ZK validity proof all add overhead to L1-to-L2 trades. The proof verification cost in particular is non-trivial. Additionally, block building for these synchronized transactions is significantly slower than for normal L1 transactions, because the builder must generate (or wait for) the validity proof before including the L2 state transition. This means the synchronized block adds both gas overhead and latency compared to a native L1 AMM swap. The L2 execution itself is cheap, which partially offsets the proof overhead, but the net cost will likely be higher than a pure L1 interaction. Quantifying the exact overhead is an open question that depends on proving technology and the complexity of the L2 state transition.
+**On gas costs:** the proxy mechanism, cross-chain execution table, and on-chain verification of the ZK validity proof all add overhead to L1-to-L2 trades. The proof verification cost in particular is non-trivial. The L2 execution itself is cheap, which partially offsets the proof overhead, but the net cost will likely be higher than a pure L1 interaction. Quantifying the exact overhead is an open question that depends on proving technology and the complexity of the L2 state transition.
+
+**On proving speed -- a key constraint.** The entire EEZ AMM concept depends on real-time ZK proving: the L2 sequencer must prove the state root transition of its chain (including all deposits, withdrawals, and AMM interactions) fast enough for the proof to be included in the same Ethereum block.
+
+Consider the timeline. The L2 sequencer issues its slot-ending block at some point before the Ethereum block deadline. The prover then generates the validity proof for the L2 state transition. Once the proof is ready, the L1 block builder can construct a block that includes the proof and any L1 transactions that interact with the L2 via proxies, and submit it to the MEV-Boost auction before the deadline.
+
+The critical question is: how early must the sequencer stop producing L2 blocks to leave enough time for proving? The leading proving teams currently report proving times of approximately **3 seconds** for a state root transition. This means the L2 sequencer must issue its slot-ending block roughly 3 seconds before the Ethereum block deadline -- leaving the remaining time for proof generation and block building.
+
+This 3-second proving window has a direct impact on MEV capture. During Phase 1, the L2 captures MEV through priority-ordered sub-blocks. But the sequencer must stop producing these sub-blocks 3 seconds early to allow for proving. That means MEV capture via priority ordering only covers the first ~9 seconds of the 12-second slot. The MEV generated during the final 3 seconds -- from price movements that occur while the prover is working -- cannot be captured by the L2's priority auction. It will instead be captured by L1 searchers in the synchronized block.
+
+Three seconds is a quarter of the Ethereum slot. Asset prices can move meaningfully in that window, especially during volatile markets. This represents a structural inefficiency: roughly 25% of the slot's MEV generation is outside the L2's capture window.
+
+Faster proving would directly improve this ratio. If provers reach 1 second, the L2 captures ~11 out of 12 seconds. If sub-500ms proving becomes achievable, the gap becomes negligible. There is active research and hardware development (GPU-accelerated provers, specialized ASICs, proof composition techniques) pushing in this direction, and the EEZ initiative with ZisK is explicitly targeting real-time proving. But at today's 3-second proving speeds, the MEV capture window is materially reduced -- a limitation that should be weighed when evaluating the proposal's overall efficiency.
 
 ### Phase 3: After the Synchronized Block
 
@@ -97,7 +113,7 @@ The EEZ AMM architecture combines:
 | Property | Source | Mechanism |
 |---|---|---|
 | Deep order flow | L1 | Synchronous composability via proxy contracts |
-| MEV capture (intra-slot) | L2 | Priority ordering with MEV taxes across rapid sub-blocks |
+| MEV capture (intra-slot) | L2 | Priority ordering with MEV taxes across ~9s of the 12s slot (limited by proving time) |
 | Atomic cross-chain trading | EEZ | Execution tables + real-time ZK proofs, no bridging |
 | Low execution cost | L2 | Cheap L2 computation (partially offset by proof overhead on L1) |
 
@@ -166,3 +182,65 @@ This mechanism is structurally similar to [Sorella's Angstrom](https://sorellala
 The EEZ version would face the same issue. L1 transactions landing before the L2 bundle in the block would fail. Aggregators would need to specifically account for the locking/unlocking timing, adding integration complexity. This is why pool locking is not included in the core proposal -- the composability cost may outweigh the MEV capture benefit, particularly since the core design already captures most MEV during Phase 1.
 
 Whether to adopt this extension depends on empirical data: how much residual MEV exists in the synchronized block, and whether that value justifies the composability friction. This remains an open question for future research.
+
+---
+
+## Appendix: Comparison with Sorella's Angstrom
+
+[Sorella's Angstrom](https://sorellalabs.xyz) is the most prominent existing attempt to recapture MEV for AMM liquidity providers. It is live on Ethereum mainnet as a Uniswap V4 hook since July 2025. Both Angstrom and the EEZ AMM proposal share the same goal -- redirect MEV from block builders back to LPs -- but take fundamentally different architectural paths to get there. This appendix compares the two approaches honestly, including where Angstrom has advantages.
+
+### How Angstrom works
+
+Angstrom manages Uniswap V4 pools that are **locked by default** at the start of each Ethereum block. Any regular swap that hits an Angstrom pool before the Angstrom settlement transaction will revert. Within each block, Angstrom runs two mechanisms:
+
+1. **Top-of-block auction.** CEX-DEX arbitrageurs bid for the right to trade first against the pool. The winning bid is paid pro rata to in-range LPs. The winner trades at zero swap fees but pays through the auction.
+2. **Batch auction.** Users submit limit orders to Angstrom's private mempool. An off-chain validator network (staked via EigenLayer) runs consensus, matches orders against each other and against the AMM liquidity at a single uniform clearing price, and submits the result on-chain.
+
+After the settlement transaction executes, the pool unlocks and regular Uniswap swaps work normally for the remainder of the block.
+
+### Structural comparison
+
+| | Angstrom | EEZ AMM (core proposal) |
+|---|---|---|
+| **Where the AMM lives** | L1 (Uniswap V4 hook) | L2 (EEZ-enabled rollup) |
+| **MEV capture mechanism** | Top-of-block auction + batch auction via off-chain validators | Priority ordering / MEV taxes on L2, across rapid 250ms sub-blocks |
+| **Pool locking** | Yes -- locked every block until Angstrom settles | No -- fully open at all times (locking is an optional extension, see Appendix A) |
+| **L1 composability** | Broken until unlock; non-Angstrom transactions revert | Preserved -- L1 transactions reach the AMM through a proxy with no restrictions |
+| **Trust model** | Off-chain validator network with EigenLayer staking | L2 sequencer (centralized or semi-trusted) |
+| **Additional infrastructure** | Separate validator consensus, private mempool, EigenLayer integration | Standard L2 sequencer + EEZ synchronous composability (no new infrastructure) |
+| **Order flow source** | L1-native; users submit to Angstrom's mempool or wait for unlock | L2-native + L1 via proxy contracts |
+| **Reorg risk for LPs** | None (settles on L1 with L1 finality) | Yes -- L2 must reorg if L1 reorgs |
+| **Gas overhead** | Minimal beyond normal Uniswap V4 swap costs | Proxy + execution table + ZK proof verification |
+
+### Where Angstrom has advantages
+
+**No reorg risk.** Angstrom settles directly on L1. Once a transaction is included in an Ethereum block, LPs and traders have the same finality guarantees as any other L1 transaction. The EEZ AMM, by contrast, couples the L2's finality to L1's -- meaning L2 transactions can revert if L1 reorgs. As discussed in Phase 3, this causes market makers to bid less aggressively in priority auctions, reducing MEV capture efficiency.
+
+**No proof overhead.** Angstrom transactions are normal L1 transactions. There is no ZK proof to generate or verify. The EEZ AMM requires real-time proof generation for every synchronized block, which adds gas costs on L1 and constrains block building speed.
+
+**Battle-tested L1 settlement.** Angstrom settles on Uniswap V4 -- the most widely used and audited DEX infrastructure. The EEZ AMM relies on synchronous composability via proxy contracts and execution tables, which is newer and less proven infrastructure.
+
+**Direct MEV auction, not indirect MEV taxes.** Angstrom runs an explicit auction with a private mempool and validator consensus. This gives it fine-grained control over order matching (e.g., the batch auction can match opposing orders at a uniform clearing price, eliminating sandwich attacks entirely). The EEZ AMM's priority ordering is simpler but less expressive -- it cannot batch-match orders or enforce uniform pricing.
+
+### Where the EEZ AMM has advantages
+
+**No composability breakage.** This is the most important difference. Angstrom's pool locking breaks composability with the rest of L1 DeFi. Aggregators, liquidation bots, and other protocols that try to interact with Angstrom pools before the settlement transaction get reverts. This has been a significant adoption barrier -- Angstrom has ~$9.2M TVL after a year, compared to billions on vanilla Uniswap pools. The EEZ AMM (in its core proposal without pool locking) has no such restriction. L1 transactions can reach the AMM through the proxy at any time.
+
+**No cold-start problem on three fronts.** Angstrom requires simultaneous adoption by searchers (for the top-of-block auction), LPs (for liquidity), and users (for the batch auction limit orders). All three must reach critical mass together. The EEZ AMM has a simpler bootstrapping challenge: it needs LPs and traders on the L2, and separately, aggregator integrations on L1. The L2 can function as a standalone AMM before any L1 integration happens.
+
+**No additional trust layer.** Angstrom introduces an off-chain validator network with its own consensus and staking. This is a new trust assumption on top of Ethereum's. The EEZ AMM relies on the L2 sequencer, which is also a trust assumption -- but it is the *same* trust assumption that every L2 user already makes. No additional infrastructure is needed.
+
+**Continuous MEV capture, not once-per-block.** Angstrom captures MEV once per Ethereum block (~12 seconds) through its top-of-block auction. The EEZ AMM captures MEV across ~48 sub-blocks per slot (every 250ms). This means the EEZ AMM's price tracks the true market price much more closely throughout the slot, reducing LVR for liquidity providers. Angstrom's LPs are exposed to the full 12-second price drift between blocks.
+
+**L2 execution costs.** For L2-native traders, the EEZ AMM offers cheap execution since all swap logic runs on the L2. Angstrom's execution costs are L1 gas prices, which are substantially higher.
+
+### The key trade-off
+
+The two approaches represent different points on a design spectrum:
+
+- **Angstrom** maximizes MEV capture precision (explicit auction, batch matching, no leakage) at the cost of composability and adoption friction.
+- **The EEZ AMM** maximizes composability and simplicity (no locking, standard priority ordering, L1 access via proxy) at the cost of less precise MEV capture and additional infrastructure dependencies (ZK proving, reorg coupling).
+
+Neither dominates the other. Angstrom is the better choice if composability is not a concern and the validator network can attract sufficient participation. The EEZ AMM is the better choice if preserving seamless L1 access matters and the L2 can attract enough native activity to make the priority auction competitive.
+
+It is also worth noting that the two approaches are not mutually exclusive. An EEZ-enabled L2 could adopt Angstrom-style batch auctions within its own block production (during Phase 1), combining the best of both mechanisms. Whether the added complexity is justified remains an open question.
